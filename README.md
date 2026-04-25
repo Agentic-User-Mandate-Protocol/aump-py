@@ -46,7 +46,9 @@ assert result["decision"] in {"allowed", "denied", "requires_escalation"}
 
 ## Test
 
-The tests run against the sibling `conformance/fixtures` corpus.
+The tests prefer the sibling `conformance/fixtures` corpus when this workspace
+is cloned end to end. CI falls back to the pinned
+`tests/fixtures/conformance` snapshot so this repo can validate itself.
 
 ```bash
 uv run ruff check .

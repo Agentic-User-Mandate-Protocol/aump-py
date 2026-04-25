@@ -4,7 +4,14 @@ from aump.jsonio import load_json
 from aump.policy import evaluate_action, parse_datetime, validate_mandate_semantics
 from aump.schemas import SchemaRegistry
 
-FIXTURES = Path(__file__).resolve().parents[2] / "conformance" / "fixtures"
+REPO_ROOT = Path(__file__).resolve().parents[1]
+WORKSPACE_FIXTURES = REPO_ROOT.parent / "conformance" / "fixtures"
+SNAPSHOT_FIXTURES = REPO_ROOT / "tests" / "fixtures" / "conformance"
+FIXTURES = (
+    WORKSPACE_FIXTURES
+    if (WORKSPACE_FIXTURES / "manifest.json").exists()
+    else SNAPSHOT_FIXTURES
+)
 
 
 def test_bundled_schemas_validate_conformance_examples() -> None:

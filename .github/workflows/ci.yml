@@ -1,0 +1,33 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  sdk:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+
+      - uses: astral-sh/setup-uv@v8.1.0
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.11"
+
+      - run: uv sync
+
+      - run: uv run ruff check .
+
+      - run: uv run pytest
+
+      - run: |
+          uv run aump validate mandate tests/fixtures/conformance/mandates/marketplace-buyer.valid.json
+          uv run aump evaluate-action \
+            --mandate tests/fixtures/conformance/mandates/marketplace-buyer.valid.json \
+            --action tests/fixtures/conformance/actions/accept-ping-pong.allowed.json

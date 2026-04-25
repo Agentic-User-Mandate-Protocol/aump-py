@@ -1,2 +1,54 @@
 # aump-py
-Python SDK and validator for reading, writing, validating, and enforcing AUMP mandate documents in agent applications.
+
+Python SDK and validator for the Agentic User Mandate Protocol.
+
+This package provides:
+
+- bundled AUMP v0.1 JSON Schemas;
+- mandate schema and semantic validation;
+- deterministic `allowed`, `denied`, and `requires_escalation` action
+  evaluation;
+- MCP, A2A, and UCP/AP2 bridge validation helpers;
+- a small in-process runtime for examples and agent applications;
+- a CLI for schema validation and action evaluation.
+
+## Install In This Workspace
+
+```bash
+uv sync
+```
+
+## CLI
+
+Validate a mandate:
+
+```bash
+uv run aump validate mandate ../conformance/fixtures/mandates/marketplace-buyer.valid.json
+```
+
+Evaluate an action:
+
+```bash
+uv run aump evaluate-action \
+  --mandate ../conformance/fixtures/mandates/marketplace-buyer.valid.json \
+  --action ../conformance/fixtures/actions/accept-ping-pong.allowed.json
+```
+
+## Python
+
+```python
+from aump import evaluate_action
+from aump.policy import parse_datetime
+
+result = evaluate_action(mandate, action, now=parse_datetime("2026-04-25T18:00:00Z"))
+assert result["decision"] in {"allowed", "denied", "requires_escalation"}
+```
+
+## Test
+
+The tests run against the sibling `conformance/fixtures` corpus.
+
+```bash
+uv run ruff check .
+uv run pytest
+```

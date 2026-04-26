@@ -8,7 +8,7 @@ from datetime import datetime
 from hashlib import sha256
 from typing import Any
 
-from aump.bridges import AUMP_META_HASH, AUMP_META_ID
+from aump.bridges import AUMP_META_HASH, AUMP_META_ID, AUMP_META_VERSION
 from aump.policy import evaluate_action
 
 
@@ -107,11 +107,12 @@ class AumpRuntime:
             "method": "tools/call",
             "params": {
                 "name": tool_name,
+                "_meta": {
+                    AUMP_META_ID: mandate_id,
+                    AUMP_META_HASH: mandate_hash(mandate),
+                    AUMP_META_VERSION: mandate.get("aump", {}).get("version", "0.1.0"),
+                },
                 "arguments": {
-                    "_meta": {
-                        AUMP_META_ID: mandate_id,
-                        AUMP_META_HASH: mandate_hash(mandate),
-                    },
                     **arguments,
                 },
             },

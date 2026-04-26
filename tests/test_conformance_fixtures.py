@@ -3,7 +3,7 @@ from pathlib import Path
 import pytest
 
 from aump import AumpRuntime
-from aump.bridges import validate_bridge
+from aump.bridges import AUMP_A2A_EXTENSION_URI, validate_bridge
 from aump.jsonio import load_json
 from aump.policy import (
     evaluate_action,
@@ -141,3 +141,33 @@ def test_runtime_appends_policy_valid_evidence_events() -> None:
             "Attempted to append an undeclared event type.",
             "recorded",
         )
+
+
+def test_runtime_builds_and_validates_a2a_messages() -> None:
+    now = parse_datetime("2026-04-25T18:00:00Z")
+    mandate = load_json(FIXTURES / "mandates" / "marketplace-buyer.valid.json")
+    runtime = AumpRuntime(mandates={mandate["id"]: mandate}, now=now)
+
+    message = runtime.a2a_message(
+        mandate["id"],
+        message_id="msg_offer_001",
+        role="user",
+        parts=[{"text": "I can offer 3 USD."}],
+    )
+    validation = runtime.validate_a2a_message(message)
+    assert validation == {
+        "valid": True,
+        "mandate_ref": {
+            "mandate_id": mandate["id"],
+            "mandate_hash": runtime.resolve_mandate(mandate["id"])["hash"],
+            "version": "0.1.0",
+        },
+        "errors": [],
+    }
+
+    message["message"]["metadata"][AUMP_A2A_EXTENSION_URI]["mandate_hash"] = (
+        "sha256-" + ("0" * 64)
+    )
+    validation = runtime.validate_a2a_message(message)
+    assert validation["valid"] is False
+    assert validation["errors"] == ["A2A mandate hash mismatch"]

@@ -7,7 +7,7 @@ from aump.policy import (
     validate_evidence_event,
     validate_mandate_semantics,
 )
-from aump.runtime import AumpRuntime, EvidenceLog
+from aump.runtime import AumpRuntime, EvidenceLog, validate_a2a_message
 from aump.schemas import SchemaRegistry
 
 __all__ = [
@@ -16,6 +16,7 @@ __all__ = [
     "SchemaRegistry",
     "evaluate_action",
     "mandate_hash",
+    "validate_a2a_message",
     "validate_bridge",
     "validate_evidence_event",
     "validate_mandate_semantics",

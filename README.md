@@ -21,6 +21,16 @@ This package provides:
 uv sync
 ```
 
+## Global Install Smoke
+
+After the package is published, the CLI should work with either `uv tool` or
+standard Python installers:
+
+```bash
+uv tool install aump
+aump --help
+```
+
 ## CLI
 
 Validate a mandate:
@@ -33,6 +43,14 @@ Validate an evidence event:
 
 ```bash
 uv run aump validate evidence-event ../conformance/fixtures/events/deal-accepted.valid.json
+```
+
+Validate evidence semantics against a mandate:
+
+```bash
+uv run aump validate-evidence \
+  --mandate ../conformance/fixtures/mandates/marketplace-buyer.valid.json \
+  --event ../conformance/fixtures/events/deal-accepted.valid.json
 ```
 
 Evaluate an action:

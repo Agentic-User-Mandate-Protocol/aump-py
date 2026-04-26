@@ -6,7 +6,13 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any
 
-from aump.bridges import AUMP_META_HASH, AUMP_META_ID, AUMP_META_VERSION
+from aump.bridges import (
+    AUMP_A2A_EXTENSION_URI,
+    AUMP_META_HASH,
+    AUMP_META_ID,
+    AUMP_META_VERSION,
+    validate_bridge,
+)
 from aump.policy import evaluate_action, mandate_hash, validate_evidence_event
 
 
@@ -102,6 +108,51 @@ class AumpRuntime:
             )
         return self.evidence.append(event)
 
+    def a2a_message(
+        self,
+        mandate_id: str,
+        *,
+        message_id: str,
+        role: str,
+        parts: list[dict[str, Any]],
+        metadata: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """Build an A2A message envelope with an AUMP mandate reference."""
+        mandate = self.mandates[mandate_id]
+        version = mandate.get("aump", {}).get("version", "0.1.0")
+        message_metadata = dict(metadata or {})
+        message_metadata[AUMP_A2A_EXTENSION_URI] = {
+            "mandate_id": mandate_id,
+            "mandate_hash": mandate_hash(mandate),
+            "version": version,
+        }
+        envelope = {
+            "headers": {
+                "A2A-Extensions": AUMP_A2A_EXTENSION_URI,
+            },
+            "message": {
+                "messageId": message_id,
+                "role": role,
+                "parts": parts,
+                "extensions": [AUMP_A2A_EXTENSION_URI],
+                "metadata": message_metadata,
+            },
+        }
+        valid, errors = validate_bridge(envelope, "a2a_message")
+        if not valid:
+            raise ValueError("invalid A2A message: " + ", ".join(errors))
+        return envelope
+
+    def validate_a2a_message(
+        self,
+        message: dict[str, Any],
+        *,
+        resolver: Any | None = None,
+    ) -> dict[str, Any]:
+        """Validate an inbound A2A message and its mandate reference."""
+        resolver = resolver or self._resolve_mandate_if_known
+        return validate_a2a_message(message, resolver=resolver)
+
     def mcp_tool_call(
         self,
         *,
@@ -126,6 +177,37 @@ class AumpRuntime:
                 },
             },
         }
+
+    def _resolve_mandate_if_known(self, mandate_id: str) -> dict[str, Any] | None:
+        if mandate_id not in self.mandates:
+            return None
+        return self.resolve_mandate(mandate_id)
+
+
+def validate_a2a_message(
+    message: dict[str, Any],
+    *,
+    resolver: Any | None = None,
+) -> dict[str, Any]:
+    """Validate an A2A message and optional resolved mandate hash."""
+    valid, errors = validate_bridge(message, "a2a_message")
+    mandate_ref = _a2a_mandate_ref(message)
+    if valid and resolver is not None:
+        if not mandate_ref.get("mandate_id"):
+            errors.append("missing A2A AUMP metadata mandate_id")
+        else:
+            resolved = resolver(mandate_ref["mandate_id"])
+            if resolved is None:
+                errors.append("A2A mandate reference could not be resolved")
+            else:
+                expected_hash = _resolved_mandate_hash(resolved)
+                if expected_hash and expected_hash != mandate_ref.get("mandate_hash"):
+                    errors.append("A2A mandate hash mismatch")
+    return {
+        "valid": not errors,
+        "mandate_ref": mandate_ref,
+        "errors": errors,
+    }
 
 
 def _privacy_for_mandate(mandate: dict[str, Any]) -> dict[str, Any]:
@@ -173,3 +255,31 @@ def _string_list(value: Any) -> list[str]:
     if not isinstance(value, list):
         return []
     return [item for item in value if isinstance(item, str)]
+
+
+def _a2a_mandate_ref(message: dict[str, Any]) -> dict[str, str]:
+    payload = message.get("message", message)
+    metadata = payload.get("metadata", {}) if isinstance(payload, dict) else {}
+    aump_metadata = (
+        metadata.get(AUMP_A2A_EXTENSION_URI) if isinstance(metadata, dict) else None
+    )
+    if not isinstance(aump_metadata, dict):
+        return {}
+    result: dict[str, str] = {}
+    for source, target in (
+        ("mandate_id", "mandate_id"),
+        ("mandate_hash", "mandate_hash"),
+        ("version", "version"),
+    ):
+        value = aump_metadata.get(source)
+        if isinstance(value, str):
+            result[target] = value
+    return result
+
+
+def _resolved_mandate_hash(resolved: dict[str, Any]) -> str:
+    if isinstance(resolved.get("hash"), str):
+        return resolved["hash"]
+    if resolved.get("aump", {}).get("type") == "mandate":
+        return mandate_hash(resolved)
+    return ""

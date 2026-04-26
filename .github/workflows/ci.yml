@@ -26,8 +26,15 @@ jobs:
 
       - run: uv run pytest
 
+      - run: uv build
+
+      - run: uv run twine check dist/*
+
       - run: |
           uv run aump validate mandate tests/fixtures/conformance/mandates/marketplace-buyer.valid.json
+          uv run aump validate-evidence \
+            --mandate tests/fixtures/conformance/mandates/marketplace-buyer.valid.json \
+            --event tests/fixtures/conformance/events/deal-accepted.valid.json
           uv run aump evaluate-action \
             --mandate tests/fixtures/conformance/mandates/marketplace-buyer.valid.json \
             --action tests/fixtures/conformance/actions/accept-ping-pong.allowed.json

@@ -6,6 +6,9 @@ This package provides:
 
 - bundled AUMP v0.1 JSON Schemas;
 - mandate schema and semantic validation;
+- evidence event schema validation;
+- evidence event semantic validation against mandate reference, retention, and
+  required event policy;
 - deterministic `allowed`, `denied`, and `requires_escalation` action
   evaluation;
 - MCP, A2A, and UCP/AP2 bridge validation helpers;
@@ -24,6 +27,12 @@ Validate a mandate:
 
 ```bash
 uv run aump validate mandate ../conformance/fixtures/mandates/marketplace-buyer.valid.json
+```
+
+Validate an evidence event:
+
+```bash
+uv run aump validate evidence-event ../conformance/fixtures/events/deal-accepted.valid.json
 ```
 
 Evaluate an action:

@@ -16,7 +16,10 @@ def main(argv: list[str] | None = None) -> int:
     subparsers = parser.add_subparsers(dest="command", required=True)
 
     validate = subparsers.add_parser("validate")
-    validate.add_argument("schema", choices=("mandate", "profile", "action-evaluation"))
+    validate.add_argument(
+        "schema",
+        choices=("mandate", "profile", "action-evaluation", "evidence-event"),
+    )
     validate.add_argument("path")
 
     evaluate = subparsers.add_parser("evaluate-action")

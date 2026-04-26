@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import json
 from datetime import UTC, datetime
+from hashlib import sha256
 from typing import Any
 
 COMMITMENT_ACTIONS = {
@@ -54,6 +56,57 @@ def validate_mandate_semantics(
         paths.append("$.authority")
 
     return not reason_codes, reason_codes, paths
+
+
+def mandate_hash(mandate: dict[str, Any]) -> str:
+    """Return a deterministic hash for a mandate payload."""
+    encoded = json.dumps(mandate, sort_keys=True, separators=(",", ":")).encode()
+    return f"sha256-{sha256(encoded).hexdigest()}"
+
+
+def validate_evidence_event(
+    mandate: dict[str, Any],
+    event: dict[str, Any],
+    *,
+    now: datetime,
+) -> tuple[bool, list[str], list[str]]:
+    """Validate evidence event semantics against a mandate."""
+    reason_codes: list[str] = []
+    paths: list[str] = []
+
+    mandate_ok, mandate_reasons, mandate_paths = validate_mandate_semantics(
+        mandate,
+        now=now,
+    )
+    if not mandate_ok:
+        reason_codes.extend(mandate_reasons)
+        paths.extend(mandate_paths)
+
+    mandate_ref = event.get("mandate_ref", {})
+    mandate_id_matches = mandate_ref.get("id") == mandate.get("id")
+    if not mandate_id_matches:
+        reason_codes.append("evidence_mandate_mismatch")
+        paths.append("$.mandate_ref.id")
+    if mandate_id_matches and mandate_ref.get("hash") != mandate_hash(mandate):
+        reason_codes.append("evidence_mandate_hash_mismatch")
+        paths.append("$.mandate_ref.hash")
+
+    evidence_policy = mandate.get("evidence", {})
+    required_events = set(evidence_policy.get("events_required", []))
+    if required_events and event.get("event_type") not in required_events:
+        reason_codes.append("evidence_event_type_not_required")
+        paths.append("$.event_type")
+
+    retention = evidence_policy.get("retention")
+    privacy = event.get("privacy", {})
+    if retention and privacy.get("retention") != retention:
+        reason_codes.append("evidence_retention_mismatch")
+        paths.append("$.privacy.retention")
+    if retention != "full_transcript" and privacy.get("contains_private_fields"):
+        reason_codes.append("evidence_private_field_leak")
+        paths.append("$.privacy.contains_private_fields")
+
+    return not reason_codes, _stable_unique(reason_codes), _stable_unique(paths)
 
 
 def evaluate_action(

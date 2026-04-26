@@ -1,8 +1,16 @@
 from pathlib import Path
 
+import pytest
+
+from aump import AumpRuntime
 from aump.bridges import validate_bridge
 from aump.jsonio import load_json
-from aump.policy import evaluate_action, parse_datetime, validate_mandate_semantics
+from aump.policy import (
+    evaluate_action,
+    parse_datetime,
+    validate_evidence_event,
+    validate_mandate_semantics,
+)
 from aump.schemas import SchemaRegistry
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -23,6 +31,13 @@ def test_bundled_schemas_validate_conformance_examples() -> None:
         registry.validate(
             "profile",
             load_json(FIXTURES / "profiles" / "aump-profile.valid.json"),
+        )
+        == []
+    )
+    assert (
+        registry.validate(
+            "evidence-event",
+            load_json(FIXTURES / "events" / "deal-accepted.valid.json"),
         )
         == []
     )
@@ -83,3 +98,46 @@ def test_bridge_validation_matches_conformance_fixtures() -> None:
     assert validate_bridge(mcp_tool, "mcp_tool") == (True, [])
     assert validate_bridge(a2a, "a2a_message") == (True, [])
     assert validate_bridge(ucp_invalid, "ucp_reference")[0] is False
+
+
+def test_evidence_semantics_match_conformance_fixtures() -> None:
+    now = parse_datetime("2026-04-25T18:00:00Z")
+    mandate = load_json(FIXTURES / "mandates" / "marketplace-buyer.valid.json")
+
+    valid, reason_codes, _ = validate_evidence_event(
+        mandate,
+        load_json(FIXTURES / "events" / "deal-accepted.valid.json"),
+        now=now,
+    )
+    assert valid is True
+    assert reason_codes == []
+
+    valid, reason_codes, _ = validate_evidence_event(
+        mandate,
+        load_json(FIXTURES / "events" / "deal-accepted.private-leak.invalid.json"),
+        now=now,
+    )
+    assert valid is False
+    assert reason_codes == ["evidence_private_field_leak"]
+
+
+def test_runtime_appends_policy_valid_evidence_events() -> None:
+    now = parse_datetime("2026-04-25T18:00:00Z")
+    mandate = load_json(FIXTURES / "mandates" / "marketplace-buyer.valid.json")
+    runtime = AumpRuntime(mandates={mandate["id"]: mandate}, now=now)
+
+    event = runtime.append_evidence(
+        mandate["id"],
+        "deal_accepted",
+        "Accepted 19 ping pong balls for 3 USD.",
+        "allowed",
+    )
+    assert SchemaRegistry.bundled().validate("evidence-event", event) == []
+
+    with pytest.raises(ValueError, match="evidence_event_type_not_required"):
+        runtime.append_evidence(
+            mandate["id"],
+            "outside_policy",
+            "Attempted to append an undeclared event type.",
+            "recorded",
+        )

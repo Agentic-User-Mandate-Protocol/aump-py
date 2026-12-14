@@ -2,17 +2,22 @@
 
 from __future__ import annotations
 
+import calendar
 import json
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from hashlib import sha256
 from typing import Any
 
 COMMITMENT_ACTIONS = {
     "accept_deal",
     "complete_checkout",
+    "create_ap2_checkout_mandate",
     "place_order",
     "create_ap2_payment_mandate",
 }
+
+_INTERVAL_DAYS = {"daily": 1, "weekly": 7, "biweekly": 14}
+_INTERVAL_MONTHS = {"monthly": 1, "quarterly": 3, "annually": 12}
 
 
 def parse_datetime(value: str) -> datetime:
@@ -151,8 +156,15 @@ def evaluate_action(
         escalation_reasons.append("escalation_required")
         escalation_paths.append("$.authority.prohibited_actions")
 
-    _evaluate_amount(mandate, action, denied_reasons, denied_paths)
-    _evaluate_disclosures(mandate, action, denied_reasons, denied_paths)
+    _evaluate_amount(
+        mandate=mandate,
+        action=action,
+        context=context,
+        now=now,
+        denied_reasons=denied_reasons,
+        denied_paths=denied_paths,
+    )
+    _evaluate_disclosures(mandate, action, context, denied_reasons, denied_paths)
     _evaluate_escalation(
         mandate,
         action,
@@ -205,8 +217,11 @@ def _has_objective_bound(mandate: dict[str, Any]) -> bool:
 
 
 def _evaluate_amount(
+    *,
     mandate: dict[str, Any],
     action: dict[str, Any],
+    context: dict[str, Any],
+    now: datetime,
     denied_reasons: list[str],
     denied_paths: list[str],
 ) -> None:
@@ -220,26 +235,97 @@ def _evaluate_amount(
         denied_paths.append("$.authority.budget")
         return
 
-    if amount.get("currency") != budget.get("currency"):
-        denied_reasons.append("hard_constraint_violation")
-        denied_reasons.append("currency_mismatch")
-        denied_paths.append("$.authority.budget.currency")
+    def deny(reason: str, path: str) -> None:
+        denied_reasons.extend(["hard_constraint_violation", reason])
+        denied_paths.append(path)
 
-    total_minor = amount.get("total_minor")
-    max_total_minor = budget.get("max_total_minor")
-    if (
-        isinstance(total_minor, int)
-        and isinstance(max_total_minor, int)
-        and total_minor > max_total_minor
+    currency = budget.get("currency")
+    if amount.get("currency") != currency:
+        deny("currency_mismatch", "$.authority.budget.currency")
+
+    # The checked total cannot be lower than its own item and shipping parts.
+    total = max(
+        _minor(amount.get("total_minor")),
+        _minor(amount.get("item_minor")) + _minor(amount.get("shipping_minor")),
+    )
+    max_total = budget.get("max_total_minor")
+    if isinstance(max_total, int) and total > max_total:
+        deny("price_above_budget", "$.authority.budget.max_total_minor")
+
+    for part, cap, reason in (
+        ("item_minor", "max_item_minor", "item_above_budget"),
+        ("shipping_minor", "max_shipping_minor", "shipping_above_budget"),
     ):
-        denied_reasons.append("hard_constraint_violation")
-        denied_reasons.append("price_above_budget")
-        denied_paths.append("$.authority.budget.max_total_minor")
+        value = amount.get(part)
+        limit = budget.get(cap)
+        if isinstance(value, int) and isinstance(limit, int) and value > limit:
+            deny(reason, f"$.authority.budget.{cap}")
+
+    reset_interval = budget.get("reset_interval")
+    if reset_interval is None:
+        return
+    start = interval_start(
+        parse_datetime(mandate["issued_at"]),
+        reset_interval,
+        now,
+    )
+    spent = 0
+    for index, entry in enumerate(context.get("spending_history", [])):
+        if not isinstance(entry, dict):
+            continue
+        if start is not None and parse_datetime(entry["at"]) < start:
+            continue
+        if entry.get("currency") != currency:
+            deny(
+                "currency_mismatch",
+                f"$.context.spending_history[{index}].currency",
+            )
+            continue
+        spent += _minor(entry.get("total_minor"))
+    if isinstance(max_total, int) and total <= max_total < spent + total:
+        deny("interval_budget_exceeded", "$.authority.budget.reset_interval")
+
+
+def interval_start(
+    anchor: datetime,
+    reset_interval: str,
+    now: datetime,
+) -> datetime | None:
+    """Return the start of the budget interval containing now.
+
+    None means the interval is the whole mandate lifetime.
+    """
+    if reset_interval == "never":
+        return None
+    if now <= anchor:
+        return anchor
+    if reset_interval in _INTERVAL_DAYS:
+        step = timedelta(days=_INTERVAL_DAYS[reset_interval])
+        return anchor + ((now - anchor) // step) * step
+    step = _INTERVAL_MONTHS[reset_interval]
+    months = (now.year - anchor.year) * 12 + now.month - anchor.month
+    months -= months % step
+    start = _add_months(anchor, months)
+    if start > now:
+        start = _add_months(anchor, months - step)
+    return start
+
+
+def _add_months(value: datetime, months: int) -> datetime:
+    year, month_index = divmod(value.month - 1 + months, 12)
+    year += value.year
+    day = min(value.day, calendar.monthrange(year, month_index + 1)[1])
+    return value.replace(year=year, month=month_index + 1, day=day)
+
+
+def _minor(value: Any) -> int:
+    return value if isinstance(value, int) and not isinstance(value, bool) else 0
 
 
 def _evaluate_disclosures(
     mandate: dict[str, Any],
     action: dict[str, Any],
+    context: dict[str, Any],
     denied_reasons: list[str],
     denied_paths: list[str],
 ) -> None:
@@ -248,30 +334,57 @@ def _evaluate_disclosures(
         return
 
     disclosure_policy = mandate.get("disclosure", {})
-    allowed = {
-        rule.get("field")
-        for rule in disclosure_policy.get("allowed", [])
-        if isinstance(rule, dict)
-    }
-    prohibited = {
-        rule.get("field")
-        for rule in disclosure_policy.get("prohibited", [])
-        if isinstance(rule, dict)
-    }
     default = disclosure_policy.get("default", "deny")
+    counterparty = action.get("counterparty")
+    conditions = set(context.get("conditions", []))
+
+    def matches(key: str, field: Any) -> bool:
+        return any(
+            _rule_applies(
+                rule,
+                field,
+                counterparty,
+                conditions,
+                prohibit=key == "prohibited",
+            )
+            for rule in disclosure_policy.get(key, [])
+            if isinstance(rule, dict)
+        )
 
     for index, disclosure in enumerate(disclosures):
         if not isinstance(disclosure, dict):
             continue
         field = disclosure.get("field")
         should_deny = (
-            field in prohibited
+            matches("prohibited", field)
             or _is_protected_field(mandate, field)
-            or (default == "deny" and field not in allowed)
+            or (default == "deny" and not matches("allowed", field))
         )
         if should_deny:
             denied_reasons.append("disclosure_denied")
             denied_paths.append(f"$.proposed_action.disclosures[{index}].field")
+
+
+def _rule_applies(
+    rule: dict[str, Any],
+    field: Any,
+    counterparty: Any,
+    conditions: set[str],
+    *,
+    prohibit: bool,
+) -> bool:
+    """Whether a disclosure rule covers this field, recipient and situation."""
+    if rule.get("field") != field:
+        return False
+    scope = rule.get("counterparty_scope")
+    # A scoped prohibition also covers an action that names no recipient.
+    if (
+        scope not in (None, "", "*")
+        and scope != counterparty
+        and not (prohibit and not counterparty)
+    ):
+        return False
+    return set(rule.get("required_conditions", [])) <= conditions
 
 
 def _evaluate_escalation(

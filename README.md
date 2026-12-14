@@ -10,8 +10,10 @@ This package provides:
 - evidence event semantic validation against mandate reference, retention, and
   required event policy;
 - deterministic `allowed`, `denied`, and `requires_escalation` action
-  evaluation;
-- MCP, A2A, and UCP/AP2 bridge validation helpers;
+  evaluation, including separate total, item and shipping caps, interval
+  budgets with spending history, and recipient-scoped disclosure rules;
+- MCP, A2A, and UCP/AP2 bridge validation helpers, including the AP2 0.2
+  Checkout and Payment Mandate handoff check (`ap2_mandates`);
 - a small in-process runtime for examples and agent applications;
 - a CLI for schema validation and action evaluation.
 

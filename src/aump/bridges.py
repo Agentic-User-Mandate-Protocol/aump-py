@@ -17,6 +17,40 @@ META_KEY_RE = re.compile(
 )
 
 
+AP2_VERSION = "0.2"
+# AP2 0.2 mandate types: required claims, allowed constraint types and the
+# constraint type AP2 requires in an open mandate.
+AP2_MANDATE_RULES: dict[str, tuple[tuple[str, ...], frozenset[str], str | None]] = {
+    "mandate.checkout.1": (("checkout_jwt", "checkout_hash"), frozenset(), None),
+    "mandate.payment.1": (
+        ("transaction_id", "payee", "payment_amount", "payment_instrument"),
+        frozenset(),
+        None,
+    ),
+    "mandate.checkout.open.1": (
+        ("constraints", "cnf"),
+        frozenset({"checkout.allowed_merchants", "checkout.line_items"}),
+        "checkout.line_items",
+    ),
+    "mandate.payment.open.1": (
+        ("constraints", "cnf"),
+        frozenset(
+            {
+                "payment.agent_recurrence",
+                "payment.allowed_payees",
+                "payment.allowed_payment_instruments",
+                "payment.allowed_pisps",
+                "payment.amount_range",
+                "payment.budget",
+                "payment.execution_date",
+                "payment.reference",
+            }
+        ),
+        "payment.reference",
+    ),
+}
+
+
 def validate_bridge(
     payload: dict[str, Any],
     bridge_type: str,
@@ -32,6 +66,8 @@ def validate_bridge(
         return _validate_a2a_message(payload)
     if bridge_type == "ucp_reference":
         return _validate_ucp_reference(payload)
+    if bridge_type == "ap2_mandates":
+        return _validate_ap2_mandates(payload)
     return False, [f"unknown bridge_type {bridge_type!r}"]
 
 
@@ -177,6 +213,56 @@ def _split_extension_header(value: Any) -> set[str]:
     if not isinstance(value, str):
         return set()
     return {part.strip() for part in value.split(",") if part.strip()}
+
+
+def _validate_ap2_mandates(payload: dict[str, Any]) -> tuple[bool, list[str]]:
+    errors: list[str] = []
+    aump = payload.get("aump")
+    if not isinstance(aump, dict):
+        return False, ["missing aump reference object"]
+    if "mandate" in aump:
+        errors.append("AP2 handoff must not embed full private AUMP mandate")
+    for field in ("mandate_id", "mandate_hash", "version"):
+        if not aump.get(field):
+            errors.append(f"missing aump.{field}")
+    if payload.get("ap2_version") != AP2_VERSION:
+        errors.append(f"ap2_version must be {AP2_VERSION}")
+    mandates = payload.get("mandates")
+    if not isinstance(mandates, list) or not mandates:
+        errors.append("mandates must be a non-empty array")
+        return False, errors
+
+    for index, mandate in enumerate(mandates):
+        label = f"mandates[{index}]"
+        if not isinstance(mandate, dict):
+            errors.append(f"{label} must be an object")
+            continue
+        rule = AP2_MANDATE_RULES.get(str(mandate.get("vct")))
+        if rule is None:
+            errors.append(f"{label} has no AP2 {AP2_VERSION} vct")
+            continue
+        claims, constraint_types, required_type = rule
+        errors.extend(
+            f"{label} missing {claim}" for claim in claims if claim not in mandate
+        )
+        if "aump" in mandate:
+            errors.append(f"{label} must not carry an aump claim")
+        if required_type is None:
+            continue
+        constraints = mandate.get("constraints")
+        types = [
+            item.get("type")
+            for item in (constraints if isinstance(constraints, list) else [])
+            if isinstance(item, dict)
+        ]
+        errors.extend(
+            f"{label} constraint {kind!r} is not an AP2 {AP2_VERSION} type"
+            for kind in types
+            if kind not in constraint_types
+        )
+        if required_type not in types:
+            errors.append(f"{label} missing {required_type} constraint")
+    return not errors, errors
 
 
 def _find_mcp_request_meta(payload: dict[str, Any]) -> dict[str, Any] | None:
